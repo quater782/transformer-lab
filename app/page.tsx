@@ -9,7 +9,8 @@ const chapters = [
   ["attention", "04 · 注意力"],
   ["block", "05 · Transformer"],
   ["training", "06 · 训练与生成"],
-  ["scale", "07 · 为什么叫大模型"],
+  ["posttraining", "07 · 后训练"],
+  ["scale", "08 · 规模"],
 ];
 
 const tokenColors = ["coral", "gold", "mint", "blue", "violet", "pink"];
@@ -99,6 +100,47 @@ const baseCandidates = [
   { token: "发光", logit: 0.5, color: "var(--violet)" },
 ];
 
+const postTrainingStages = [
+  {
+    label: "基础模型",
+    tag: "Pre-training",
+    goal: "学会语言与世界模式",
+    answer: "会议纪要是一种记录会议过程和内容的文档。会议通常由主持人……",
+    note: "它擅长“接着写”，但未必理解你希望它执行指令。",
+    tone: "coral",
+  },
+  {
+    label: "指令微调",
+    tag: "SFT",
+    goal: "学会按示范回答",
+    answer: "1. 周五前完成首页原型\n2. 林晓负责用户测试\n3. 下周一复盘数据",
+    note: "用“指令 → 理想回答”样本继续做下一个词预测。",
+    tone: "gold",
+  },
+  {
+    label: "偏好训练",
+    tag: "RLHF / DPO",
+    goal: "在多个可行回答中选更好的",
+    answer: "本周决定：① 周五交付首页原型；② 林晓负责 5 位用户测试；③ 下周一按转化率复盘。",
+    note: "让清晰、相关、有帮助的回答获得更高概率。",
+    tone: "mint",
+  },
+  {
+    label: "对齐后的助手",
+    tag: "Aligned model",
+    goal: "兼顾有用、诚实、安全与可控",
+    answer: "本周决定：① 周五交付首页原型；② 林晓负责 5 位用户测试；③ 下周一复盘。待确认：原始纪要未给出测试名单与转化率口径。",
+    note: "会完成任务，也会标出不确定性与必要边界。",
+    tone: "violet",
+  },
+];
+
+const tuningModes = {
+  full: { label: "全量微调", ratio: "接近 100%", cells: 96, target: "更新原模型的大量权重", detail: "能力强、成本高，也更容易覆盖原有能力。" },
+  lora: { label: "LoRA", ratio: "常低于 2%", cells: 12, target: "冻结基座，训练新增的小矩阵", detail: "用很少的可训练参数改变行为，是常见的高效微调方式。" },
+  prompt: { label: "软提示微调", ratio: "远低于 1%", cells: 4, target: "冻结基座，只训练输入侧的虚拟向量", detail: "像给模型学一段不可见的提示，不改主体网络。" },
+};
+
 function softmax(temperature: number) {
   const values = baseCandidates.map((item) => Math.exp(item.logit / temperature));
   const total = values.reduce((sum, value) => sum + value, 0);
@@ -120,6 +162,9 @@ export default function Home() {
   const [params, setParams] = useState(56);
   const [data, setData] = useState(72);
   const [compute, setCompute] = useState(64);
+  const [postStage, setPostStage] = useState(0);
+  const [tuneMode, setTuneMode] = useState<keyof typeof tuningModes>("lora");
+  const [preferenceChoice, setPreferenceChoice] = useState<"a" | "b" | null>(null);
   const [activeSection, setActiveSection] = useState("intuition");
   const heroRef = useRef<HTMLDivElement>(null);
 
@@ -207,7 +252,7 @@ export default function Home() {
           </p>
           <div className="hero-actions">
             <button className="primary-button" onClick={startJourney}>开始拆解 <span>→</span></button>
-            <span className="time-note"><b>≈ 12 分钟</b> · 无需数学基础</span>
+            <span className="time-note"><b>≈ 16 分钟</b> · 无需数学基础</span>
           </div>
         </div>
 
@@ -420,7 +465,7 @@ export default function Home() {
         <ChapterLabel number="06" label="模型如何学会" />
         <div className="split-heading">
           <h2>训练就是：<em>猜错、纠正，</em><br />再猜一次。</h2>
-          <p>预训练从文本中自动制造海量练习题。模型预测下一个词，交叉熵损失衡量“错得多离谱”，梯度下降则微调参数。</p>
+          <p>预训练从文本中自动制造海量练习题。模型预测下一个词，交叉熵损失衡量“错得多离谱”，梯度下降则不断调整参数。</p>
         </div>
         <div className="training-grid">
           <div className="quiz-card">
@@ -478,8 +523,99 @@ export default function Home() {
         </div>
       </section>
 
+      <section className="chapter posttraining-chapter reveal" id="posttraining" data-chapter>
+        <ChapterLabel number="07" label="从会续写到会合作" />
+        <div className="split-heading light-heading">
+          <h2>Post-training：<br />给能力装上<em>方向盘。</em></h2>
+          <p>预训练解决“模型能做什么”，后训练更关心“它应该怎样回应”。底层仍是同一台下一个词预测机，但训练数据与目标函数变了，输出概率也随之改变。</p>
+        </div>
+
+        <div className="post-timeline" role="tablist" aria-label="查看后训练各阶段">
+          {postTrainingStages.map((item, index) => (
+            <button key={item.label} role="tab" aria-selected={postStage === index} onClick={() => setPostStage(index)}>
+              <span>0{index + 1}</span><b>{item.label}</b><small>{item.tag}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className={`behavior-console ${postTrainingStages[postStage].tone}`}>
+          <div className="behavior-prompt">
+            <span>同一个输入</span>
+            <p>“请把这段会议纪要整理成三条行动项。”</p>
+          </div>
+          <div className="behavior-arrow"><i>→</i><small>概率分布改变</small></div>
+          <div className="behavior-answer">
+            <span>{postTrainingStages[postStage].label} · 输出</span>
+            <p>{postTrainingStages[postStage].answer}</p>
+            <small>{postTrainingStages[postStage].note}</small>
+          </div>
+          <div className="behavior-goal"><span>本阶段在优化</span><b>{postTrainingStages[postStage].goal}</b></div>
+        </div>
+
+        <div className="what-changes">
+          <div className="tuning-copy">
+            <p className="card-kicker">微调到底在调什么？</p>
+            <h3>调的不是规则文本，<br />而是<em>参数。</em></h3>
+            <p>训练会计算损失的梯度，再轻微移动神经网络中的数字权重。权重一变，同一个上下文经过注意力和 MLP 后得到的 logits 就会变，于是某些回答更可能出现。</p>
+            <div className="tuning-tabs" role="tablist" aria-label="选择微调方式">
+              {(Object.keys(tuningModes) as Array<keyof typeof tuningModes>).map((key) => (
+                <button key={key} role="tab" aria-selected={tuneMode === key} onClick={() => setTuneMode(key)}>{tuningModes[key].label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="parameter-console">
+            <div className="parameter-head"><span>可训练参数示意</span><b>{tuningModes[tuneMode].ratio}</b></div>
+            <div className={`parameter-grid ${tuneMode}`} aria-label={`${tuningModes[tuneMode].label}可训练参数比例示意`}>
+              {Array.from({ length: 96 }, (_, index) => <i key={index} className={index < tuningModes[tuneMode].cells ? "trainable" : "frozen"} />)}
+            </div>
+            <div className="parameter-legend"><span><i className="trainable" />参与训练</span><span><i className="frozen" />保持冻结</span></div>
+            <p><b>{tuningModes[tuneMode].target}</b>{tuningModes[tuneMode].detail}</p>
+          </div>
+        </div>
+
+        <div className="preference-lab">
+          <div className="preference-intro">
+            <p className="card-kicker">偏好学习实验</p>
+            <h3>“正确”之外，<br />什么叫“更好”？</h3>
+            <p>对同一问题采样两个回答，让人或规则选择更好的一个。训练会提高 chosen 相对 rejected 的概率。</p>
+            <code>&lt;prompt, chosen, rejected&gt;</code>
+          </div>
+          <div className="preference-duel">
+            <p>问题：“我明天要面试，现在怎么准备？”</p>
+            <button className={preferenceChoice === "a" ? "chosen" : preferenceChoice === "b" ? "rejected" : ""} onClick={() => setPreferenceChoice("a")}>
+              <span>A</span><p>面试准备非常重要。你需要了解公司、复习知识、注意表达，并保持自信。祝你成功。</p><small>选择这个回答</small>
+            </button>
+            <button className={preferenceChoice === "b" ? "chosen" : preferenceChoice === "a" ? "rejected" : ""} onClick={() => setPreferenceChoice("b")}>
+              <span>B</span><p>今晚用 45 分钟：15 分钟查公司，15 分钟写 3 个 STAR 案例，10 分钟录音模拟，5 分钟准备两个反问。</p><small>选择这个回答</small>
+            </button>
+            <div className="preference-result" aria-live="polite">
+              {preferenceChoice ? <><b>你选择了回答 {preferenceChoice.toUpperCase()}</b><span>chosen 概率 ↑　rejected 概率 ↓</span></> : <span>选一个你认为更有帮助的回答</span>}
+            </div>
+            <div className="preference-methods">
+              <p><b>RLHF</b><span>先用偏好训练奖励模型，再通过强化学习优化语言模型。</span></p>
+              <p><b>DPO</b><span>跳过独立奖励模型，直接拉高 chosen 相对 rejected 的概率。</span></p>
+            </div>
+          </div>
+        </div>
+
+        <div className="alignment-map">
+          <div className="alignment-title">
+            <p className="card-kicker">那么，“对齐”到底是什么？</p>
+            <h3>不是一个算法，<br />而是一整套目标与护栏。</h3>
+          </div>
+          <div className="alignment-layers">
+            <div><span>会改权重</span><b>SFT</b><p>模仿高质量示范，学会指令格式、语气和任务习惯。</p></div>
+            <div><span>会改权重</span><b>RLHF / DPO</b><p>用偏好信号塑造有用、诚实、安全等行为倾向。</p></div>
+            <div><span>不改权重</span><b>系统提示与工具</b><p>运行时提供角色、规则、检索结果和外部行动能力。</p></div>
+            <div><span>不改权重</span><b>评估与护栏</b><p>测试薄弱点，监测输入输出，并在产品层控制风险。</p></div>
+          </div>
+        </div>
+
+        <Insight dark>后训练通常不是把新知识“塞进去”，而是在已有能力上重排回答的概率。对齐也不等于永远正确：它是在能力、帮助性、真实性与安全性之间持续做取舍。</Insight>
+      </section>
+
       <section className="chapter scale-chapter reveal" id="scale" data-chapter>
-        <ChapterLabel number="07" label="从模型到大模型" />
+        <ChapterLabel number="08" label="从模型到大模型" />
         <div className="split-heading">
           <h2>“大”不是魔法，<br />是三种规模的<em>协同。</em></h2>
           <p>Transformer 架构只是引擎。参数量、训练数据和计算资源一起扩大，能力才会提升；其中任何一项成为短板，另外两项都会浪费。</p>
@@ -510,7 +646,7 @@ export default function Home() {
       <section className="finale reveal" data-chapter>
         <p className="eyebrow"><span /> 现在，把整条链路合起来</p>
         <h2>文字 <i>→</i> 词元 <i>→</i> 向量 <i>→</i><br />注意力 <i>→</i> 概率 <i>→</i> 新文字</h2>
-        <p>所谓大模型，就是把这条链路用海量参数堆得更深，用海量文本训练得更准，然后一次一个词元地运行。</p>
+        <p>所谓大模型，就是把这条链路用海量参数堆得更深，用海量文本预训练能力，再通过后训练塑造行为，然后一次一个词元地运行。</p>
         <a className="primary-button" href="#top">再看一遍 <span>↑</span></a>
       </section>
 
