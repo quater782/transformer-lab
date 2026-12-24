@@ -96,3 +96,7 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 
 - [vinext Documentation](https://github.com/cloudflare/vinext)
 - [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+
+## 自动抓取 / Automated access
+
+[禁止 Anthropic / Claude 抓取、索引及训练使用 · No crawling, indexing or training by Anthropic / Claude](NO-CLAUDE.md)
